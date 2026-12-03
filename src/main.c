@@ -102,7 +102,9 @@ static void selftest(void) {
 /* ------------------------------------------------------------------ settings */
 static const char *default_root(void) {
 #ifdef __vita__
-    return "ux0:video";
+    /* not ux0:video: that's the system Video app's folder, and the Vita can refuse its media
+     * folders to homebrew on some boots (it has happened with ux0:music). Folders of our own haven't been. */
+    return "ux0:data/video";
 #else
     const char *e = getenv("CUTSCENE_LIBRARY");
     static char abs_path[MC_PATH];

@@ -8,7 +8,15 @@ Cutscene is a video player for the PS Vita. Copy MP4 videos to the memory card a
 
 1. Download `Cutscene.vpk` from the release.
 2. Copy it to your Vita and install it with VitaShell.
-3. Put your videos in `ux0:video/`. Folders are fine (for example `Show/Season 1/`). You can pick a different folder in Settings → Library.
+3. Put your videos in `ux0:data/video/`. Cutscene creates this folder the first time it runs. Folders inside it are fine (for example `Show/Season 1/`). You can pick a different folder in Settings → Library.
+
+### Where to keep your videos
+
+Use a folder you made yourself, not the Vita's own `ux0:video`.
+
+`ux0:video` belongs to the system's Video app, the same way `ux0:music` belongs to the Music app. On some boots the Vita refuses its media folders to homebrew, with error `0x80010001`, even for apps like Cutscene that have full access to the memory card. This has been seen with `ux0:music`. Folders you create yourself haven't been blocked. That's why `ux0:data/video` is the default, but any folder of your own works, such as `ux0:Videos` or `ux0:Movies`. The Vita may not have a `ux0:video` folder at all until its Video app makes one.
+
+If you used an earlier version of Cutscene, it keeps the folder you were using. The new default only applies to new installs.
 
 **Supported videos:** MP4 or M4V with H.264 video and AAC audio, up to 1280×720. Bigger videos don't fit in the memory the decoder can use while Cutscene's interface is running. Other formats (MKV, AVI, HEVC) and 1080p need converting first, for example with HandBrake.
 
@@ -59,7 +67,7 @@ Open an issue with:
 - what you did and what happened, and for playback problems the video's resolution and codec (MediaInfo shows these);
 - the log, `ux0:data/Cutscene/cutscene.log` (VitaShell's FTP server is the quickest way to copy it).
 
-If a video won't play, Cutscene can test it in several decoder setups. Put the video's full path (for example `ux0:video/clip.mp4`) on a line in `ux0:data/Cutscene/selftest.txt` and launch Cutscene. It plays each listed video for 6 seconds, writes the results to the log and renames the file `selftest.done`. Include that log.
+If a video won't play, Cutscene can test it in several decoder setups. Put the video's full path (for example `ux0:data/video/clip.mp4`) on a line in `ux0:data/Cutscene/selftest.txt` and launch Cutscene. It plays each listed video for 6 seconds, writes the results to the log and renames the file `selftest.done`. Include that log.
 
 **Not yet confirmed on hardware, so reports are especially welcome:** frame-grab thumbnails on large libraries; the touch gestures and double-tap timing; very long files.
 
@@ -81,7 +89,7 @@ CUTSCENE_LIBRARY="$PWD/test-videos" ./build/cutscene
 ./shot.sh design/shots/02_home.png "r" CUTSCENE_SCREEN=browse     # GPU screenshot with scripted input
 ```
 
-The test videos cover colour bars, frame counters for checking seeks, 4:3, portrait, odd widths, 720p, a 30-minute file, a file with no audio, title tags, sidecar and embedded art, season folders and deep nesting. Copy the set to `ux0:video/` to test on a console. They're generated, so they aren't in git.
+The test videos cover colour bars, frame counters for checking seeks, 4:3, portrait, odd widths, 720p, a 30-minute file, a file with no audio, title tags, sidecar and embedded art, season folders and deep nesting. Copy the set to `ux0:data/video/` to test on a console. They're generated, so they aren't in git.
 
 Shot variables:
 - `CUTSCENE_SCREEN=first|browse|folders|settings` picks the starting screen.

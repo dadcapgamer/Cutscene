@@ -5,9 +5,9 @@ anything you can tick off, or anything that fails, is a useful report.
 
 Console: ______ (PCH-1000 / PCH-2000 / PS TV)   Firmware: ______   Build: 0.9.0
 
-The generated test set (`tools/make_test_videos.sh`, copied to `ux0:video/`) covers most of this.
+The generated test set (`tools/make_test_videos.sh`, copied to `ux0:data/video/`) covers most of this.
 
-- [ ] Installs from VitaShell; the first-run chooser appears; videos in `ux0:video` are found.
+- [ ] Installs from VitaShell; the first-run chooser appears; `ux0:data/video` is created, and videos copied there are found.
 - [ ] 960×544 and 720p videos play smoothly with sound in sync.
 - [ ] 4:3, portrait and odd-width videos show at the right shape in each picture size.
 - [ ] A video with no audio plays.
