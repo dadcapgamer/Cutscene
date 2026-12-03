@@ -63,13 +63,14 @@ bool  hist_watched(const char *path);
 int   hist_continue(int *out, int max);
 
 /* ================================================================== thumbnails (mc_art keys) */
-/* "t:<path>"  shelf / grid thumbnail (THUMB_W x THUMB_H, corners baked for COVER_W)
- * "h:<path>"  hero art (HERO_W x HERO_H) */
+/* "t:<video>" a video's thumbnail; "f:<dir>\x1f<video>" a folder's poster (see thumbs.c).
+ * Both are COVER_W x COVER_H with the corners baked in. */
 #define COVER_W 200.0f
 #define COVER_H 112.0f
-#define HERO_W  256
-#define HERO_H  144
 void thumbs_init(void);
+void thumbs_prefetch(void);                 /* after the library changes: grab missing frames in the background */
+void thumbs_release_decoder(void);          /* before playback: the grabber keeps a video decoder open */
+void thumbs_shown(const char *key);         /* a tile's art just appeared (for the timing log) */
 void thumb_key(char *out, size_t n, char kind, const char *path);
 
 /* ================================================================== screens */

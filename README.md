@@ -15,14 +15,12 @@ Cutscene is a video player for the PS Vita. Copy MP4 videos to the memory card a
 ## Features
 
 - **Two ways to browse**, chosen the first time you open Cutscene and changeable any time in Settings → Browsing (the two options sit side by side):
-  - **Library**:
-    - **Videos** (where Cutscene opens) is a grid of every video, with filters (All / In progress / Unwatched) and a sort (Newest / A–Z). Tap one to play it.
-    - **Home** has a hero for the focused video, then shelves: Continue Watching, Recently Added, and one shelf per folder.
+  - **Library**: a grid of thumbnails that follows your folders. The top level starts with a **Continue watching** row, then your folders and any loose videos. Open a folder (✕) to see what's inside, and ○ to go back up. A video only appears in its own folder, so a show's episodes stay together in `Show/Season 1/`. Folders show a poster (`poster.jpg` / `folder.jpg` / `cover.jpg` inside them, or the first episode's thumbnail) and how many videos are left to watch. Select switches between A–Z and newest first.
   - **Folders**: the memory card as it is, as a list of folders and files. Each file shows its length, the time left, or whether it's watched.
 - **Thumbnails**, in order of preference:
   1. an image beside the video (`<name>.jpg/.png`, or `poster`/`folder`/`cover` `.jpg/.png` in the folder);
   2. the cover art inside the MP4;
-  3. a frame from about 10% in, cached in `ux0:data/Cutscene/thumbs/`.
+  3. a frame from about 10% in, cached in `ux0:data/Cutscene/thumbs/`. Cutscene grabs these in the background while you browse, so they're ready by the time you scroll to them. Until a thumbnail is ready its tile is a plain placeholder, and the image fades in when it arrives.
 - **Resume where you left off**, with a "Start over" offer (□). Videos count as watched past 95%.
 - **Up next**: when a video ends, the next one in the same folder starts after an 8-second countdown.
 - **Player**:
@@ -41,9 +39,10 @@ Cutscene is a video player for the PS Vita. Copy MP4 videos to the memory card a
 |---|---|---|
 | ✕ | play / resume | play / pause |
 | □ | start over (in progress) | next video ("Start over" while the resume note shows) |
-| △ | options (resume, from start, mark watched, show in folder) | playback options |
-| ○ | back / up a folder | back |
-| L / R | switch tab | skip back / forward (same amount) |
+| △ | options (resume, from start, mark watched, go to folder) | playback options |
+| ○ | up a folder | back |
+| Select | sort: A–Z / newest first | |
+| L / R | | skip back / forward (same amount) |
 | D-pad | move | ← → skip (5/10/15/30 s), ↑ ↓ volume |
 | Start | Settings | |
 
@@ -86,6 +85,7 @@ The test videos cover colour bars, frame counters for checking seeks, 4:3, portr
 
 Shot variables:
 - `CUTSCENE_SCREEN=first|browse|folders|settings` picks the starting screen.
+- `CUTSCENE_DATA=<dir>` uses another data folder (put a `history.tsv` there to see Continue watching).
 - `CUTSCENE_PLAY=<n>` plays the n-th newest video.
 - `CUTSCENE_UPNEXT=1` jumps to the end, so the Up next card shows.
 

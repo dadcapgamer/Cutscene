@@ -1,10 +1,17 @@
-/* The browse screens: Library view (Videos + Home tabs) and Folders view.
+/* The browse screens: the Library view and the Folders view.
  *
- * Home     top bar (tabs + status) y 16..64
- *          hero y 88..232: art 256 x 144 · 32 · kicker 24 / title 36 / meta 24 / 12 / buttons 48
- *          shelves y 256..488, one per 232: section 32 · 8 · covers 168 (art 200 x 112 · 8 · 24 · 24) · 24
- * Videos   chips y 88..128 · grid from y 152: 4 columns of 200, 32 apart, rows 192 (cover 168 + 24)
- * Folders  top bar: the folder path · body: the McBrowser rows */
+ * Library  top bar: "Library", or ○ + the folder's name inside a folder · status on the right
+ *          body (one vertical scroll, in px):
+ *            at the top level, when anything is in progress:
+ *              section "Continue watching" 32 · 8 · shelf of covers 168 · 24
+ *              section (folders / videos) 32 · 8
+ *            grid: 4 columns of 200, 32 apart, rows 192 (cover 168 + 24): folders first, then
+ *            the videos that sit directly in this folder. A video only ever shows in its own
+ *            folder; open a folder (✕) to see what's inside, ○ to go back up.
+ * Folders  top bar: the folder path · body: the McBrowser rows
+ *
+ * Thumbnails load in the background. Until one arrives its tile is a quiet neutral placeholder,
+ * and it fades in when it lands, so nothing jumps while you move around. */
 #include "cutscene.h"
 #include <math.h>
 #include <stdio.h>
@@ -12,53 +19,75 @@
 #include <string.h>
 
 #define TH (as_theme())
-#define MAX_SHELVES 24
-#define SHELF_ITEMS 24
-#define SHELF_Y AS_U(32)
-#define SHELF_PITCH AS_U(29)                         /* section 32 · 8 · cover 168 · 24 */
-#define COVER_FULL_H (COVER_H + AS_U(1) + AS_U(6))  /* art · 8 · title 24 · meta 24 */
+#define COLS 4
+#define COVER_FULL_H (COVER_H + AS_U(1) + AS_U(6))   /* art · 8 · title 24 · meta 24 */
+#define ROW_H        (COVER_FULL_H + AS_U(3))          /* a grid row: cover + 24 */
+#define SECTION_H    (AS_U(4) + AS_U(1))               /* section header 32 · 8 */
+#define CONT_MAX 24
 
-enum { TAB_VIDEOS, TAB_HOME };   /* opens on every video: tap one to play */
-static const char *const TABS[] = { "Videos", "Home" };
-static const char *const CHIPS[] = { "All", "In progress", "Unwatched" };
-static const char *const SORTS[] = { "Newest", "A\xE2\x80\x93Z" };
+static const char *const SORTS[] = { "A\xE2\x80\x93Z", "Newest" };
 
-typedef struct { char title[96]; int items[SHELF_ITEMS]; int n; } Shelf;
+typedef struct {
+    bool folder;
+    int vi;                 /* a video: its index; a folder: the first video inside (its poster) */
+    char dir[MC_PATH];      /* a folder: its path */
+    const char *name;       /* a folder: its name (points into dir) */
+    int count, watched, started;
+    long long newest;
+} Item;
 
 static struct {
     bool init;
-    int tab;
-    /* home */
-    Shelf shelf[MAX_SHELVES];
-    AsList list[MAX_SHELVES];
-    int nshelf, row;
-    float vscroll, vtarget;
-    /* library grid */
-    int zone, chip, filter, sort;   /* chip: focused chip (3 = sort) */
+    char cwd[MC_PATH];      /* the folder the grid shows ("" until the first build) */
+    Item *items; int nitems;
+    int cont[CONT_MAX]; int ncont;
+    AsList shelf;
     AsGrid grid;
-    int *items, nitems;
-    /* folders */
+    int zone;               /* 0 the Continue shelf, 1 the grid */
+    int sort;               /* 0 A-Z, 1 newest */
+    float scroll, target;   /* px */
+    bool reveal;            /* scroll the focused item into view on the next frame */
+    char focus_path[MC_PATH];   /* re-found after a rebuild (a video's path or a folder's dir) */
+    /* folders view */
     McBrowser br;
     bool br_ready;
-    bool peek;                  /* "Show in folder" from the Library view */
-    char peek_dir[MC_PATH];
     /* options */
     McMenu menu;
     char menu_path[MC_PATH];
-    int menu_kind;              /* menu items in order: see open_menu */
-    char focus_path[MC_PATH];   /* re-found after a rebuild */
-    char focus_shelf[96];
 } B;
 
 /* ------------------------------------------------------------------ helpers */
-static AsArt art_for(int vi, char kind, char *keybuf, size_t kn) {
+static bool at_top(void) { return !strcmp(B.cwd, S.root); }
+
+/* path is inside dir: returns what follows "dir/" (NULL when it isn't) */
+static const char *inside(const char *path, const char *dir) {
+    size_t n = strlen(dir);
+    if (strncmp(path, dir, n)) return NULL;
+    if (n && (dir[n - 1] == '/' || dir[n - 1] == ':')) return path + n;
+    return path[n] == '/' ? path + n + 1 : NULL;
+}
+
+static AsArt video_art(int vi, char *key, size_t kn) {
     const Video *v = &L.v[vi];
-    thumb_key(keybuf, kn, kind, v->path);
+    thumb_key(key, kn, 't', v->path);
     AsArt a = { 0 };
-    a.image = mc_art_get(keybuf);
+    a.image = mc_art_get_fade(key, &a.fade_in);
+    if (a.image && a.fade_in > 0.95f) thumbs_shown(key);
     a.title = v->title;
     a.mark = as_icon_film;
+    a.quiet = true;
     a.progress = hist_progress(v->path);
+    return a;
+}
+
+static AsArt folder_art(const Item *it, char *key, size_t kn) {
+    snprintf(key, kn, "f:%s\x1f%s", it->dir, L.v[it->vi].path);
+    AsArt a = { 0 };
+    a.image = mc_art_get_fade(key, &a.fade_in);
+    if (a.image && a.fade_in > 0.95f) thumbs_shown(key);
+    a.title = it->name;
+    a.mark = as_icon_folder;
+    a.quiet = true;
     return a;
 }
 
@@ -69,7 +98,14 @@ static void cover_meta(int vi, char *out, size_t n) {
     if (h && h->watched) { snprintf(out, n, "Watched"); return; }
     if (h && h->pos_ms > 5000 && dur > 0) { char m[32]; fmt_minutes(dur - h->pos_ms, m, sizeof m); snprintf(out, n, "%s left", m); return; }
     if (dur > 0) fmt_minutes(dur, out, n);
-    else snprintf(out, n, "%s", v->dir_name);
+    else snprintf(out, n, "Video");
+}
+
+static void folder_meta(const Item *it, char *out, size_t n) {
+    if (it->watched == it->count) { snprintf(out, n, "Watched"); return; }
+    int left = it->count - it->watched;
+    if (it->watched || it->started) snprintf(out, n, "%d of %d to watch", left, it->count);
+    else snprintf(out, n, "%d video%s", it->count, it->count == 1 ? "" : "s");
 }
 
 static void play(int vi, bool from_start) {
@@ -77,80 +113,96 @@ static void play(int vi, bool from_start) {
     player_start(L.v[vi].path, from_start);
 }
 
-/* ------------------------------------------------------------------ home shelves */
-static void add_shelf(const char *title, const int *items, int n) {
-    if (n <= 0 || B.nshelf >= MAX_SHELVES) return;
-    Shelf *s = &B.shelf[B.nshelf];
-    snprintf(s->title, sizeof s->title, "%s", title);
-    s->n = AS_MIN(n, SHELF_ITEMS);
-    memcpy(s->items, items, sizeof(int) * (size_t)s->n);
-    B.nshelf++;
-}
-
-static void build_shelves(void) {
-    B.nshelf = 0;
-    int tmp[SHELF_ITEMS];
-    int n = hist_continue(tmp, SHELF_ITEMS);
-    add_shelf("Continue Watching", tmp, n);
-    add_shelf("Recently Added", L.recent, AS_MIN(L.n, SHELF_ITEMS));
-    if (L.nc > 1)
-        for (int c = 0; c < L.nc; c++) add_shelf(L.c[c].name, L.c[c].items, L.c[c].n);
-    /* keep the place: same shelf title, same video */
-    int row = 0;
-    for (int i = 0; i < B.nshelf; i++) {
-        int idx = 0;
-        if (!strcmp(B.shelf[i].title, B.focus_shelf)) {
-            row = i;
-            for (int k = 0; k < B.shelf[i].n; k++) if (!strcmp(L.v[B.shelf[i].items[k]].path, B.focus_path)) idx = k;
-        }
-        int keep = B.list[i].index;
-        float sc = B.list[i].scroll_target;
-        memset(&B.list[i], 0, sizeof B.list[i]);
-        B.list[i].count = B.shelf[i].n;
-        B.list[i].index = !strcmp(B.shelf[i].title, B.focus_shelf) ? idx : AS_MIN(keep, B.shelf[i].n - 1);
-        B.list[i].scroll = B.list[i].scroll_target = AS_MIN(sc, (float)AS_MAX(0, B.shelf[i].n - 4));
-        as_list_focus(&B.list[i], B.list[i].index, 4.4f);
+/* ------------------------------------------------------------------ building the grid */
+static int cmp_items(const void *pa, const void *pb) {
+    const Item *a = pa, *b = pb;
+    if (a->folder != b->folder) return a->folder ? -1 : 1;   /* folders first */
+    if (B.sort == 1) {
+        long long ta = a->folder ? a->newest : L.v[a->vi].mtime, tb = b->folder ? b->newest : L.v[b->vi].mtime;
+        if (ta != tb) return ta > tb ? -1 : 1;
     }
-    B.row = AS_CLAMP(row, 0, AS_MAX(0, B.nshelf - 1));
-    B.vtarget = (float)B.row;
+    return a->folder ? mc_natcmp(a->name, b->name) : mc_natcmp(mc_basename(L.v[a->vi].path), mc_basename(L.v[b->vi].path));
 }
 
-static int focused_video(void) {
-    if (B.nshelf == 0) return -1;
-    Shelf *s = &B.shelf[B.row];
-    return s->n ? s->items[AS_CLAMP(B.list[B.row].index, 0, s->n - 1)] : -1;
+static const char *item_key(const Item *it) { return it->folder ? it->dir : L.v[it->vi].path; }
+
+static void build(void) {
+    if (!B.cwd[0] || (!inside(B.cwd, S.root) && !at_top())) snprintf(B.cwd, sizeof B.cwd, "%s", S.root);
+    free(B.items);
+    B.items = calloc((size_t)(L.n ? L.n : 1), sizeof(Item));
+    B.nitems = 0;
+    for (int i = 0; i < L.n; i++) {
+        const Video *v = &L.v[i];
+        if (!strcmp(v->dir, B.cwd)) {
+            Item *it = &B.items[B.nitems++];
+            it->vi = i;
+            continue;
+        }
+        const char *rest = inside(v->path, B.cwd);
+        if (!rest) continue;
+        const char *slash = strchr(rest, '/');
+        if (!slash) continue;
+        char dir[MC_PATH];
+        snprintf(dir, sizeof dir, "%.*s", (int)(slash - v->path), v->path);
+        Item *it = NULL;
+        for (int k = 0; k < B.nitems; k++) if (B.items[k].folder && !strcmp(B.items[k].dir, dir)) { it = &B.items[k]; break; }
+        if (!it) {
+            it = &B.items[B.nitems++];
+            it->folder = true;
+            it->vi = i;
+            snprintf(it->dir, sizeof it->dir, "%s", dir);
+            it->name = mc_basename(it->dir);
+        } else if (mc_natcmp(v->path, L.v[it->vi].path) < 0) it->vi = i;   /* the first episode is the poster */
+        it->count++;
+        if (hist_watched(v->path)) it->watched++;
+        else if (hist_progress(v->path) > 0) it->started++;
+        if (v->mtime > it->newest) it->newest = v->mtime;
+    }
+    if (B.nitems > 1) qsort(B.items, (size_t)B.nitems, sizeof(Item), cmp_items);
+    B.ncont = at_top() ? hist_continue(B.cont, CONT_MAX) : 0;
+    as_list_set(&B.shelf, B.ncont, AS_CLAMP(B.shelf.index, 0, AS_MAX(0, B.ncont - 1)));
+    B.grid.cols = COLS;
+    B.grid.count = B.nitems;
+    B.grid.index = AS_CLAMP(B.grid.index, 0, AS_MAX(0, B.nitems - 1));
+    /* keep the place: the same video or folder, wherever it now sits */
+    if (B.focus_path[0]) {
+        for (int k = 0; k < B.ncont; k++) if (B.zone == 0 && !strcmp(L.v[B.cont[k]].path, B.focus_path)) B.shelf.index = k;
+        for (int k = 0; k < B.nitems; k++) if (B.zone == 1 && !strcmp(item_key(&B.items[k]), B.focus_path)) B.grid.index = k;
+    }
+    if (!B.focus_path[0] && B.ncont) B.zone = 0;   /* nothing chosen yet: start on Continue */
+    if (B.zone == 0 && !B.ncont) B.zone = 1;
+    if (B.zone == 1 && !B.nitems && B.ncont) B.zone = 0;
+    B.reveal = true;
 }
 
 static void remember_focus(void) {
-    int vi = focused_video();
-    if (vi < 0) return;
-    snprintf(B.focus_path, sizeof B.focus_path, "%s", L.v[vi].path);
-    snprintf(B.focus_shelf, sizeof B.focus_shelf, "%s", B.shelf[B.row].title);
+    if (B.zone == 0 && B.ncont) snprintf(B.focus_path, sizeof B.focus_path, "%s", L.v[B.cont[B.shelf.index]].path);
+    else if (B.nitems) snprintf(B.focus_path, sizeof B.focus_path, "%s", item_key(&B.items[B.grid.index]));
 }
 
-/* ------------------------------------------------------------------ library grid */
-static int cmp_title(const void *a, const void *b) {
-    return mc_natcmp(L.v[*(const int *)a].title, L.v[*(const int *)b].title);
+/* Open a folder of the library. focus: the video or folder path to land on ("" for the first). */
+static void open_dir(const char *dir, const char *focus) {
+    snprintf(B.cwd, sizeof B.cwd, "%s", dir);
+    snprintf(B.focus_path, sizeof B.focus_path, "%s", focus ? focus : "");
+    B.zone = 1;
+    B.grid.index = 0;
+    B.shelf.index = 0;
+    build();
+    if (!B.focus_path[0] && B.ncont) B.zone = 0;   /* back at the top: Continue first */
+    B.scroll = B.target = 0;
+    as_input_consume();
 }
 
-static void build_grid(void) {
-    free(B.items);
-    B.items = malloc(sizeof(int) * (size_t)(L.n ? L.n : 1));
-    B.nitems = 0;
-    for (int k = 0; k < L.n; k++) {
-        int i = L.recent[k];
-        const char *p = L.v[i].path;
-        if (B.filter == 1 && hist_progress(p) <= 0) continue;
-        if (B.filter == 2 && (hist_watched(p) || hist_progress(p) > 0)) continue;
-        B.items[B.nitems++] = i;
-    }
-    if (B.sort == 1 && B.nitems > 1) qsort(B.items, (size_t)B.nitems, sizeof(int), cmp_title);
-    B.grid.count = B.nitems;
-    B.grid.cols = 4;
-    B.grid.index = AS_CLAMP(B.grid.index, 0, AS_MAX(0, B.nitems - 1));
+static void go_up(void) {
+    if (at_top()) return;
+    char up[MC_PATH], from[MC_PATH];
+    snprintf(from, sizeof from, "%s", B.cwd);
+    mc_dirname(B.cwd, up, sizeof up);
+    if (!inside(up, S.root) && strcmp(up, S.root)) snprintf(up, sizeof up, "%s", S.root);
+    open_dir(up, from);
 }
 
-/* ------------------------------------------------------------------ folders */
+/* ------------------------------------------------------------------ folders view */
 static void folder_row(McBrowser *b, const char *path, const McEntry *e, char *detail, size_t dn,
                        char *value, size_t vn, AsIcon *icon, bool *selected, void *user) {
     (void)b; (void)e; (void)detail; (void)dn; (void)user; (void)selected;
@@ -178,9 +230,10 @@ static void folders_ready(void) {
 }
 
 void browse_reveal(const char *path) {
-    folders_ready();
     char d[MC_PATH];
     mc_dirname(path, d, sizeof d);
+    if (S.view == MC_VIEW_LIBRARY) { open_dir(d, path); return; }
+    folders_ready();
     snprintf(B.br.remember, sizeof B.br.remember, "%s", mc_basename(path));
     mc_browser_go(&B.br, d);
 }
@@ -188,7 +241,7 @@ void browse_reveal(const char *path) {
 /* ------------------------------------------------------------------ options menu */
 enum { M_RESUME, M_START, M_WATCHED, M_FOLDER };
 static int g_menu_map[4];
-static void open_menu(const char *path) {
+static void open_menu(const char *path, bool show_folder) {
     snprintf(B.menu_path, sizeof B.menu_path, "%s", path);
     char title[192];
     video_title(path, title, sizeof title);
@@ -198,7 +251,7 @@ static void open_menu(const char *path) {
     if (prog) { it[n] = (McMenuItem){ as_icon_play, "Resume", NULL, false }; g_menu_map[n++] = M_RESUME; }
     it[n] = (McMenuItem){ prog ? as_icon_refresh : as_icon_play, prog ? "Play from start" : "Play", NULL, false }; g_menu_map[n++] = M_START;
     it[n] = (McMenuItem){ watched ? as_icon_close : as_icon_check, watched ? "Mark as unwatched" : "Mark as watched", NULL, false }; g_menu_map[n++] = M_WATCHED;
-    if (S.view == MC_VIEW_LIBRARY && !B.peek) { it[n] = (McMenuItem){ as_icon_folder, "Show in folder", NULL, false }; g_menu_map[n++] = M_FOLDER; }
+    if (show_folder) { it[n] = (McMenuItem){ as_icon_folder, "Go to folder", NULL, false }; g_menu_map[n++] = M_FOLDER; }
     mc_menu_open(&B.menu, title, it, n);
 }
 
@@ -216,41 +269,33 @@ static void menu_frame(void) {
         hist_save();
         as_toast_show(AS_TOAST_SUCCESS, w ? "Marked as watched" : "Marked as unwatched");
         remember_focus();
-        build_shelves();
-        build_grid();
+        build();
         break;
     }
-    case M_FOLDER:
-        browse_reveal(p);
-        B.peek = true;
-        mc_dirname(p, B.peek_dir, sizeof B.peek_dir);
-        break;
+    case M_FOLDER: browse_reveal(p); break;
     }
 }
 
 /* ------------------------------------------------------------------ lifecycle */
 void browse_enter(void) {
-    if (!B.init) {
-        B.init = true;
-        B.zone = 1;
-    }
-    build_shelves();
-    build_grid();
+    if (!B.init) { B.init = true; B.zone = 0; }
+    remember_focus();
+    build();
     if (B.br_ready) mc_browser_refresh(&B.br);
 }
 
 void browse_root_changed(void) {
     if (B.br_ready) mc_dir_free(&B.br.dir);
     B.br_ready = false;
-    B.peek = false;
+    B.cwd[0] = 0;
+    B.focus_path[0] = 0;
 }
 
 void browse_library_changed(void) {
     remember_focus();
-    mc_art_clear();
-    build_shelves();
-    build_grid();
+    build();
     if (B.br_ready) mc_browser_refresh(&B.br);
+    thumbs_prefetch();
 }
 
 static void scan_note(AsRect bar) {
@@ -278,233 +323,229 @@ static bool empty_library(AsRect body) {
     return true;
 }
 
-/* ------------------------------------------------------------------ home */
-typedef struct { int row; } ShelfCtx;
-static AsHit g_hit;
-static int g_hit_row;
+/* ------------------------------------------------------------------ library */
+static AsHit g_shelf_hit;
 static AsGesture shelf_item(int i, AsRect r, bool focused, void *u) {
-    ShelfCtx *c = u;
-    int vi = B.shelf[c->row].items[i];
+    (void)u;
+    int vi = B.cont[i];
     char key[MC_PATH + 4], meta[64];
-    AsArt a = art_for(vi, 't', key, sizeof key);
+    AsArt a = video_art(vi, key, sizeof key);
     cover_meta(vi, meta, sizeof meta);
     a.meta = meta;
-    return as_cover(as_idx(as_idx(as_id("home.cover"), c->row), i), r, COVER_W / COVER_H, &a, focused);
+    return as_cover(as_idx(as_id("lib.cont"), i), r, COVER_W / COVER_H, &a, focused);
 }
 
-static void hero(int vi) {
-    AsRect body = as_frame_body();
-    AsRect ar = as_rect(body.x, body.y, HERO_W, HERO_H);
-    char key[MC_PATH + 4];
-    AsArt a = art_for(vi, 'h', key, sizeof key);
-    as_elevation(ar, AS_R_LG, AS_ELEV_2);
-    as_art(ar, AS_R_LG, &a);
-    as_ambient(as_art_color(&a));
-    float x = as_right(ar) + AS_U(4), w = as_right(body) - x, y = body.y;
-    const char *kicker = B.shelf[B.row].title;
-    as_txt_fit(AS_T_META, kicker, x, y, w, TH->accent_text, AS_AL_LEFT);
-    y += 24;
-    as_txt_fit(AS_T_TITLE, L.v[vi].title, x, y, w, TH->text, AS_AL_LEFT);
-    y += as_txt_h(AS_T_TITLE);
-    char meta[256];
-    video_meta(vi, meta, sizeof meta);
-    as_txt_fit(AS_T_META, meta, x, y, w, TH->text2, AS_AL_LEFT);
-    bool prog = hist_progress(L.v[vi].path) > 0;
-    AsButtonSpec pb = { prog ? "Resume" : "Play", NULL, AS_CONFIRM, AS_BTN_PRIMARY };
-    float by = as_bottom(ar) - AS_H_BUTTON, bw = as_button_w(&pb);
-    if (as_button(as_id("home.play"), as_rect(x, by, bw, AS_H_BUTTON), &pb, false) == AS_G_TAP) play(vi, false);
-    if (prog) {
-        AsButtonSpec sb = { "Start over", NULL, AS_SQUARE, AS_BTN_SECONDARY };
-        if (as_button(as_id("home.over"), as_rect(x + bw + AS_U(2), by, as_button_w(&sb), AS_H_BUTTON), &sb, false) == AS_G_TAP) play(vi, true);
+/* the focused item's art, for the ambient light (only once a real image has loaded) */
+static void ambient_for_focus(void) {
+    char key[MC_PATH * 2 + 8];
+    AsArt a;
+    if (B.zone == 0 && B.ncont) a = video_art(B.cont[B.shelf.index], key, sizeof key);
+    else if (B.nitems) {
+        const Item *it = &B.items[B.grid.index];
+        a = it->folder ? folder_art(it, key, sizeof key) : video_art(it->vi, key, sizeof key);
+    } else return;
+    as_ambient(a.image ? as_art_color(&a) : as_hexa(0, 0));   /* no art yet: let the light fade */
+}
+
+static void activate(int k) {
+    const Item *it = &B.items[k];
+    if (it->folder) { char d[MC_PATH]; snprintf(d, sizeof d, "%s", it->dir); open_dir(d, ""); }
+    else play(it->vi, false);
+}
+
+static void library_top(AsRect bar) {
+    if (at_top()) {
+        as_txt_fit(AS_T_HEADING, "Library", bar.x, roundf(as_cy(bar) - as_txt_h(AS_T_HEADING) * 0.5f), as_right(bar) - bar.x - AS_U(20),
+                   TH->text, AS_AL_LEFT);
+    } else {
+        AsRect back = as_rect(bar.x, bar.y, AS_GLYPH + AS_U(2), bar.h);
+        as_glyph(AS_BACK, bar.x + AS_GLYPH * 0.5f, as_cy(bar), AS_GLYPH);
+        if (as_touch_item(as_id("lib.back"), back, 0) == AS_G_TAP) go_up();
+        float tx = bar.x + AS_GLYPH + AS_U(2);
+        as_txt_fit(AS_T_HEADING, mc_basename(B.cwd), tx, roundf(as_cy(bar) - as_txt_h(AS_T_HEADING) * 0.5f),
+                   as_right(bar) - tx - AS_U(20), TH->text, AS_AL_LEFT);
     }
+    scan_note(bar);
+    as_status(as_right(bar), as_cy(bar));
 }
 
-static void home_frame(bool input) {
+static void library_frame(bool input) {
     AsRect body = as_frame_body();
     if (empty_library(body)) return;
-    if (B.nshelf == 0) return;
+    const float gap = AS_U(4);
+    const bool cont = B.ncont > 0;
+    const float cont_h = cont ? SECTION_H + COVER_FULL_H + AS_U(3) : 0;
+    const float head_h = cont && B.nitems ? SECTION_H : 0;
+    const float grid_y = cont_h + head_h;
+    const int rows = (B.nitems + COLS - 1) / COLS;
+    const float content_h = grid_y + rows * ROW_H;
+    AsRect area = body;
+    float max = AS_MAX(0.f, content_h - area.h);
+
+    const int pz = B.zone, pg = B.grid.index;
     if (input) {
-        if (as_nav(AS_UP) && B.row > 0) { B.row--; B.vtarget = (float)B.row; }
-        if (as_nav(AS_DOWN) && B.row < B.nshelf - 1) { B.row++; B.vtarget = (float)B.row; }
-        if (as_nav(AS_LEFT) || as_nav(AS_RIGHT)) as_list_nav(&B.list[B.row], true, 4.4f);
+        if (as_pressed(AS_SELECT)) {
+            remember_focus();
+            B.sort ^= 1;
+            build();
+            as_toast_show(AS_TOAST_INFO, B.sort ? "Newest first" : "A\xE2\x80\x93Z");
+        }
+        if (B.zone == 0) {
+            if (as_nav(AS_LEFT) || as_nav(AS_RIGHT)) as_list_nav(&B.shelf, true, 4.4f);
+            if (as_nav(AS_DOWN) && B.nitems) { B.zone = 1; B.grid.index = AS_MIN(B.grid.index, COLS - 1); as_input_consume(); }
+        } else if (B.nitems) {
+            if (as_nav(AS_UP) && as_grid_row(&B.grid) == 0) { if (cont) { B.zone = 0; as_input_consume(); } }
+            else if (as_nav(AS_UP) || as_nav(AS_DOWN) || as_nav(AS_LEFT) || as_nav(AS_RIGHT)) as_grid_nav(&B.grid, 2.f);
+        }
+        if (as_pressed(AS_BACK) && !at_top()) { go_up(); return; }
     }
-    int vi = focused_video();
-    if (vi < 0) return;
-    hero(vi);
-    if (input) {
-        if (as_pressed(AS_CONFIRM)) play(vi, false);
-        else if (as_pressed(AS_SQUARE) && hist_progress(L.v[vi].path) > 0) play(vi, true);
-        else if (as_pressed(AS_TRIANGLE)) open_menu(L.v[vi].path);
+    /* keep the focused row on screen when focus moves by button (or lands after a rebuild) */
+    if (B.zone != pz || B.grid.index != pg || B.reveal) {
+        B.reveal = false;
+        {
+            if (B.zone == 0) B.target = 0;
+            else {
+                int r = as_grid_row(&B.grid);
+                float top = grid_y + r * ROW_H, bot = top + COVER_FULL_H;
+                if (r == 0) B.target = bot > area.h - AS_U(2) ? cont_h : 0;   /* the section header at the top, never half a shelf */
+                else {
+                    if (top < B.target + AS_U(1)) B.target = top - AS_U(1);
+                    if (bot > B.target + area.h - AS_U(2)) B.target = bot - area.h + AS_U(2);
+                }
+            }
+        }
     }
-    AsRect view = as_rect(0, SHELF_Y, AS_SCREEN_W, as_bottom(body) - SHELF_Y);
-    B.vscroll = as_touch_scroll(as_id("home.v"), view, false, &B.vtarget, SHELF_PITCH, (float)AS_MAX(0, B.nshelf - 1));
-    /* a touch scroll that settles on a shelf makes it the focused one */
-    if (as_touch_mode()) B.row = AS_CLAMP((int)roundf(B.vscroll), 0, B.nshelf - 1);
-    as_clip_push(as_rect(0, SHELF_Y - AS_U(1), AS_SCREEN_W, as_bottom(body) - SHELF_Y + AS_U(1) + AS_HALF));
-    int first = AS_MAX(0, (int)floorf(B.vscroll)), last = AS_MIN(B.nshelf - 1, (int)ceilf(B.vscroll + 1.1f));
-    g_hit.index = -1;
-    for (int i = first; i <= last; i++) {
-        float y = roundf(SHELF_Y + (i - B.vscroll) * SHELF_PITCH);
-        char n[32];
-        snprintf(n, sizeof n, "%d video%s", B.shelf[i].n, B.shelf[i].n == 1 ? "" : "s");
-        as_section(as_rect(body.x, y, body.w, AS_U(4)), B.shelf[i].title, n);
-        ShelfCtx c = { i };
-        AsHit h = as_shelf(as_idx(as_id("home.shelf"), i), as_rect(body.x, y + AS_U(5), body.w, COVER_FULL_H), &B.list[i],
-                           COVER_W, AS_U(4), i == B.row, shelf_item, &c);
-        if (h.gesture) { g_hit = h; g_hit_row = i; }
-    }
+    B.target = AS_CLAMP(B.target, 0, max);
+    B.scroll = as_touch_scroll(as_id("lib.v"), as_rect(0, area.y, AS_SCREEN_W, area.h), false, &B.target, 1.f, max);
+    float y0 = area.y - B.scroll;
+
+    as_clip_push(as_rect(0, area.y - AS_U(2), AS_SCREEN_W, area.h + AS_U(2) + AS_HALF));
+    int tapped = -1, held = -1;
+    if (cont) {
+        char n[16];
+        snprintf(n, sizeof n, "%d", B.ncont);
+        as_section(as_rect(area.x, roundf(y0), area.w, AS_U(4)), "Continue watching", n);
+        AsHit h = as_shelf(as_id("lib.shelf"), as_rect(area.x, roundf(y0 + SECTION_H), area.w, COVER_FULL_H), &B.shelf,
+                           COVER_W, gap, B.zone == 0, shelf_item, NULL);
+        g_shelf_hit = h;
+        if (head_h) {
+            int nf = 0;
+            for (int k = 0; k < B.nitems; k++) nf += B.items[k].folder;
+            const char *t = nf == B.nitems ? "Folders" : nf ? "Folders and videos" : "Videos";
+            as_section(as_rect(area.x, roundf(y0 + cont_h), area.w, AS_U(4)), t, SORTS[B.sort]);
+        }
+    } else g_shelf_hit = (AsHit){ 0 };
+    int first = AS_MAX(0, (int)floorf((B.scroll - grid_y) / ROW_H)) * COLS;
+    int last = AS_MIN(B.nitems - 1, ((int)ceilf((B.scroll - grid_y + area.h) / ROW_H) + 1) * COLS - 1);
+    for (int pass = 0; pass < 2; pass++)   /* the focused cover last, so its lift draws on top */
+        for (int k = first; k <= last; k++) {
+            bool f = B.zone == 1 && k == B.grid.index;
+            if ((pass == 1) != f) continue;
+            const Item *it = &B.items[k];
+            int r = k / COLS, c = k % COLS;
+            char key[MC_PATH * 2 + 8], meta[64];
+            AsArt a;
+            if (it->folder) { a = folder_art(it, key, sizeof key); folder_meta(it, meta, sizeof meta); }
+            else { a = video_art(it->vi, key, sizeof key); cover_meta(it->vi, meta, sizeof meta); }
+            a.meta = meta;
+            AsRect rr = as_rect(area.x + c * (COVER_W + gap), roundf(y0 + grid_y + r * ROW_H), COVER_W, COVER_FULL_H);
+            AsGesture g = as_cover(as_idx(as_id("lib.item"), mc_hash(item_key(it))), rr, COVER_W / COVER_H, &a, f);
+            if (g == AS_G_TAP) tapped = k;
+            else if (g == AS_G_LONG_PRESS) held = k;
+        }
     as_clip_pop();
-    if (g_hit.gesture == AS_G_TAP) {
-        if (g_hit_row == B.row && g_hit.index == B.list[B.row].index) play(B.shelf[B.row].items[g_hit.index], false);
-        else { B.row = g_hit_row; B.vtarget = (float)B.row; as_list_focus(&B.list[B.row], g_hit.index, 4.4f); }
-    } else if (g_hit.gesture == AS_G_LONG_PRESS) {
-        B.row = g_hit_row;
-        as_list_focus(&B.list[B.row], g_hit.index, 4.4f);
-        open_menu(L.v[B.shelf[g_hit_row].items[g_hit.index]].path);
+
+    if (B.nitems == 0 && !cont) {
+        as_empty(area, as_icon_folder, "Nothing here", "This folder has no videos.", AS_NO_BTN, NULL);
+        return;
+    }
+    /* touch */
+    if (g_shelf_hit.gesture == AS_G_TAP) {
+        if (B.zone == 0 && g_shelf_hit.index == B.shelf.index) play(B.cont[g_shelf_hit.index], false);
+        else { B.zone = 0; as_list_focus(&B.shelf, g_shelf_hit.index, 4.4f); }
+    } else if (g_shelf_hit.gesture == AS_G_LONG_PRESS) {
+        B.zone = 0;
+        as_list_focus(&B.shelf, g_shelf_hit.index, 4.4f);
+        open_menu(L.v[B.cont[g_shelf_hit.index]].path, true);
+    }
+    if (tapped >= 0) {
+        if (B.zone == 1 && tapped == B.grid.index) { activate(tapped); return; }
+        B.zone = 1;
+        B.grid.index = tapped;
+    } else if (held >= 0) {
+        B.zone = 1;
+        B.grid.index = held;
+        if (!B.items[held].folder) open_menu(L.v[B.items[held].vi].path, false);
+    }
+    ambient_for_focus();
+    /* buttons on the focused item */
+    if (input) {
+        if (B.zone == 0 && B.ncont) {
+            int vi = B.cont[B.shelf.index];
+            if (as_pressed(AS_CONFIRM)) play(vi, false);
+            else if (as_pressed(AS_SQUARE)) play(vi, true);
+            else if (as_pressed(AS_TRIANGLE)) open_menu(L.v[vi].path, true);
+        } else if (B.nitems) {
+            const Item *it = &B.items[B.grid.index];
+            if (as_pressed(AS_CONFIRM)) activate(B.grid.index);
+            else if (!it->folder && as_pressed(AS_SQUARE) && hist_progress(L.v[it->vi].path) > 0) play(it->vi, true);
+            else if (!it->folder && as_pressed(AS_TRIANGLE)) open_menu(L.v[it->vi].path, false);
+        }
     }
     remember_focus();
 }
 
-/* ------------------------------------------------------------------ library grid */
-static void library_frame(bool input) {
-    AsRect body = as_frame_body();
-    if (empty_library(body)) return;
-    const float cw = COVER_W, gap = AS_U(4), rh = COVER_FULL_H + AS_U(3);
-    AsRect area = as_rect(body.x, body.y + AS_H_CHIP + AS_U(3), body.w, as_bottom(body) - (body.y + AS_H_CHIP + AS_U(3)));
-    float vis = area.h / rh;
-    if (input) {
-        if (B.zone == 0) {
-            if (as_nav(AS_LEFT) && B.chip > 0) B.chip--;
-            if (as_nav(AS_RIGHT) && B.chip < 3) B.chip++;
-            if (as_nav(AS_DOWN) && B.nitems) { B.zone = 1; as_input_consume(); }
-            if (as_pressed(AS_CONFIRM)) {
-                if (B.chip == 3) B.sort ^= 1; else B.filter = B.chip;
-                build_grid();
-            }
-        } else {
-            if (as_nav(AS_UP) && as_grid_row(&B.grid) == 0) { B.zone = 0; B.chip = B.filter; as_input_consume(); }
-            else if (as_nav(AS_UP) || as_nav(AS_DOWN) || as_nav(AS_LEFT) || as_nav(AS_RIGHT)) as_grid_nav(&B.grid, vis);
-        }
-    }
-    /* chips: the filter, then the sort on the right */
-    float x = body.x;
-    for (int i = 0; i < 3; i++) {
-        float w = as_chip_w(CHIPS[i]);
-        if (as_chip(as_idx(as_id("lib.chip"), i), as_rect(x, body.y, w, AS_H_CHIP), CHIPS[i], i == B.filter,
-                    B.zone == 0 && B.chip == i) == AS_G_TAP) { B.chip = B.filter = i; B.zone = 0; build_grid(); }
-        x += w + AS_U(1);
-    }
-    char sl[32];
-    snprintf(sl, sizeof sl, "Sort: %s", SORTS[B.sort]);
-    float sw = as_chip_w(sl);
-    if (as_chip(as_id("lib.sort"), as_rect(as_right(body) - sw, body.y, sw, AS_H_CHIP), sl, false, B.zone == 0 && B.chip == 3) == AS_G_TAP) {
-        B.sort ^= 1; B.zone = 0; B.chip = 3; build_grid();
-    }
-    if (B.nitems == 0) {
-        static const char *const T[] = { "", "Nothing in progress", "You've watched everything" };
-        static const char *const D[] = { "", "Videos you stop part-way through show up here.", "Every video here is watched or started." };
-        as_empty(area, as_icon_film, T[B.filter], D[B.filter], AS_NO_BTN, NULL);
-        return;
-    }
-    int rows = (B.nitems + 3) / 4;
-    B.grid.scroll = as_touch_scroll(as_id("lib.v"), as_rect(0, area.y, AS_SCREEN_W, area.h), false, &B.grid.scroll_target, rh,
-                                    AS_MAX(0.f, rows - vis));
-    as_clip_push(as_rect(0, area.y - AS_U(2), AS_SCREEN_W, area.h + AS_U(2)));
-    int first = AS_MAX(0, (int)floorf(B.grid.scroll)) * 4, last = AS_MIN(B.nitems - 1, ((int)ceilf(B.grid.scroll + vis) + 1) * 4 - 1);
-    for (int pass = 0; pass < 2; pass++)
-        for (int i = first; i <= last; i++) {
-            bool f = B.zone == 1 && i == B.grid.index;
-            if ((pass == 1) != f) continue;
-            int r = i / 4, c = i % 4, vi = B.items[i];
-            char key[MC_PATH + 4], meta[64];
-            AsArt a = art_for(vi, 't', key, sizeof key);
-            cover_meta(vi, meta, sizeof meta);
-            a.meta = meta;
-            AsGesture g = as_cover(as_idx(as_id("lib.cover"), vi), as_rect(area.x + c * (cw + gap), roundf(area.y + (r - B.grid.scroll) * rh), cw, COVER_FULL_H),
-                                   COVER_W / COVER_H, &a, f);
-            if (g == AS_G_TAP) {
-                if (B.zone == 1 && i == B.grid.index) play(vi, false);
-                else { B.zone = 1; as_grid_focus(&B.grid, i, vis); }
-            } else if (g == AS_G_LONG_PRESS) { B.zone = 1; B.grid.index = i; open_menu(L.v[vi].path); }
-        }
-    as_clip_pop();
-    if (B.zone == 1) {
-        int vi = B.items[B.grid.index];
-        char key[MC_PATH + 4];
-        AsArt a = art_for(vi, 't', key, sizeof key);
-        as_ambient(as_art_color(&a));
-        if (input) {
-            if (as_pressed(AS_CONFIRM)) play(vi, false);
-            else if (as_pressed(AS_SQUARE) && hist_progress(L.v[vi].path) > 0) play(vi, true);
-            else if (as_pressed(AS_TRIANGLE)) open_menu(L.v[vi].path);
-        }
-    } else as_ambient(as_hexa(0, 0));
-}
-
-/* ------------------------------------------------------------------ folders */
+/* ------------------------------------------------------------------ folders view */
 static void folders_frame(bool input) {
     folders_ready();
     AsRect bar = as_frame_top();
     char crumb[MC_PATH];
-    float tx = bar.x;
-    if (B.peek) {
-        as_glyph(AS_BACK, bar.x + AS_GLYPH * 0.5f, as_cy(bar), AS_GLYPH);
-        tx += AS_GLYPH + AS_U(2);
-    }
-    mc_browser_crumb(&B.br, crumb, sizeof crumb, as_right(bar) - tx - AS_U(20));
-    as_txt_fit(AS_T_HEADING, crumb, tx, roundf(as_cy(bar) - as_txt_h(AS_T_HEADING) * 0.5f), as_right(bar) - tx - AS_U(20), TH->text, AS_AL_LEFT);
+    mc_browser_crumb(&B.br, crumb, sizeof crumb, as_right(bar) - bar.x - AS_U(20));
+    as_txt_fit(AS_T_HEADING, crumb, bar.x, roundf(as_cy(bar) - as_txt_h(AS_T_HEADING) * 0.5f), as_right(bar) - bar.x - AS_U(20), TH->text, AS_AL_LEFT);
     as_status(as_right(bar), as_cy(bar));
     as_ambient(as_hexa(0, 0));
-    /* peeking from the Library: ○ in the starting folder goes back to it */
-    if (B.peek && input && as_pressed(AS_BACK) && !strcmp(B.br.cwd, B.peek_dir)) { B.peek = false; as_input_consume(); return; }
     int idx;
     McBrowserEvent ev = mc_browser_frame(&B.br, as_frame_body(), input, &idx);
     char path[MC_PATH];
     if (ev == MC_BR_OPEN) { mc_browser_path(&B.br, idx, path, sizeof path); player_start(path, false); }
     else if (ev == MC_BR_OPTIONS && !B.br.at_roots && idx < B.br.dir.n && !B.br.dir.e[idx].dir) {
         mc_browser_path(&B.br, idx, path, sizeof path);
-        open_menu(path);
-    } else if (ev == MC_BR_LEAVE && B.peek) B.peek = false;
+        open_menu(path, false);
+    }
 }
 
 /* ------------------------------------------------------------------ frame */
 void browse_frame(void) {
     bool menu = mc_menu_active(&B.menu);
     bool input = !menu;
-    bool folders = S.view == MC_VIEW_FOLDERS || B.peek;
+    bool folders = S.view == MC_VIEW_FOLDERS;
     if (input && as_pressed(AS_START)) { go(SC_SETTINGS); return; }
-    if (!folders && input) {
-        int d = as_tabs_nav(&B.tab, 2, false);
-        if (d) as_input_consume();
-    }
     as_backdrop();
     if (folders) folders_frame(input);
     else {
-        AsRect bar = as_frame_top();
-        int t = as_tabs(as_id("browse.tabs"), bar, TABS, 2, B.tab);
-        if (t >= 0) B.tab = t;
-        scan_note(bar);
-        as_status(as_right(bar), as_cy(bar));
-        if (B.tab == TAB_HOME) home_frame(input);
-        else library_frame(input);
+        library_top(as_frame_top());
+        library_frame(input);
     }
     /* hints */
-    AsHint h[5];
+    AsHint h[6];
     int n = 0;
     if (folders) {
         bool file = !B.br.at_roots && B.br.list.index < B.br.dir.n && B.br.dir.n && !B.br.dir.e[B.br.list.index].dir;
         h[n++] = (AsHint){ AS_CONFIRM, 0, file ? "Play" : "Open" };
         if (file) h[n++] = (AsHint){ AS_TRIANGLE, 0, "Options" };
-        if (!B.br.at_roots) h[n++] = (AsHint){ AS_BACK, 0, B.peek && !strcmp(B.br.cwd, B.peek_dir) ? "Library" : "Up" };
+        if (!B.br.at_roots) h[n++] = (AsHint){ AS_BACK, 0, "Up" };
     } else if (L.n) {
-        if (B.tab == TAB_VIDEOS && B.zone == 0) h[n++] = (AsHint){ AS_CONFIRM, 0, B.chip == 3 ? "Change sort" : "Filter" };
-        else {
-            int vi = B.tab == TAB_HOME ? focused_video() : (B.nitems ? B.items[B.grid.index] : -1);
-            bool prog = vi >= 0 && hist_progress(L.v[vi].path) > 0;
+        bool folder = B.zone == 1 && B.nitems && B.items[B.grid.index].folder;
+        int vi = B.zone == 0 && B.ncont ? B.cont[B.shelf.index] : (B.nitems && !folder ? B.items[B.grid.index].vi : -1);
+        bool prog = vi >= 0 && hist_progress(L.v[vi].path) > 0;
+        if (folder) h[n++] = (AsHint){ AS_CONFIRM, 0, "Open" };
+        else if (vi >= 0) {
             h[n++] = (AsHint){ AS_CONFIRM, 0, prog ? "Resume" : "Play" };
             if (prog) h[n++] = (AsHint){ AS_SQUARE, 0, "Start over" };
             h[n++] = (AsHint){ AS_TRIANGLE, 0, "Options" };
         }
+        if (!at_top()) h[n++] = (AsHint){ AS_BACK, 0, "Back" };
+        h[n++] = (AsHint){ AS_SELECT, 0, B.sort ? "Sort: Newest" : "Sort: A\xE2\x80\x93Z" };
     }
     h[n++] = (AsHint){ AS_START, 0, "Settings" };
     as_hints(as_frame_hints(), h, n);

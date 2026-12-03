@@ -91,6 +91,7 @@ static void open_video(const char *path, bool from_start) {
 
 void player_start(const char *path, bool from_start) {
     mc_art_pause(true);   /* the thumbnail grabber needs the decoder: it waits until we're done */
+    thumbs_release_decoder();
     go(SC_PLAYER);
     open_video(path, from_start);
 }

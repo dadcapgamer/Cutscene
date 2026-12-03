@@ -197,6 +197,7 @@ int main(int argc, char **argv) {
     hist_load();
     lib_init();
     thumbs_init();
+    thumbs_prefetch();   /* from the cached index; again after each scan */
     lib_scan();
     g_screen = S.chosen ? SC_BROWSE : SC_FIRST;
     if (g_screen == SC_BROWSE) browse_enter();
