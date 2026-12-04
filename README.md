@@ -73,7 +73,14 @@ If a video won't play, Cutscene can test it in several decoder setups. Put the v
 
 ## Build
 
-Cutscene needs Astro and media-common checked out beside it (`../astro`, `../media-common`).
+Cutscene needs [Astro](https://github.com/dadcapgamer/astro) and [media-common](https://github.com/dadcapgamer/media-common) checked out beside it:
+
+```bash
+git clone https://github.com/dadcapgamer/Cutscene.git
+git clone https://github.com/dadcapgamer/astro.git
+git clone https://github.com/dadcapgamer/media-common.git
+cd Cutscene
+```
 
 ```bash
 export VITASDK=$HOME/vitasdk PATH=$VITASDK/bin:$PATH
