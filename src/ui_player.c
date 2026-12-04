@@ -46,6 +46,8 @@ static struct {
     /* resume note */
     float note_t;
     char note[64];
+    /* loading card */
+    char status[48];
     /* up next */
     bool upnext;
     float upnext_t;
@@ -67,11 +69,13 @@ static void open_video(const char *path, bool from_start) {
     P.dur_hint = vi >= 0 && L.v[vi].dur_ms ? L.v[vi].dur_ms : h ? h->dur_ms : 0;
     int start = 0;
     P.note_t = 0;
+    snprintf(P.status, sizeof P.status, "Starting");
     if (!from_start && S.resume && h && !h->watched && h->pos_ms > 5000 && (!h->dur_ms || h->pos_ms < h->dur_ms * 95LL / 100)) {
         start = AS_MAX(0, h->pos_ms - 3000);   /* back up a little for context */
         char t[16];
         as_format_time(t, sizeof t, start / 1000.f);
         snprintf(P.note, sizeof P.note, "Resumed at %s", t);
+        snprintf(P.status, sizeof P.status, "Resuming at %s", t);
         P.note_t = 6.f;
     }
     P.idle = 0;
@@ -132,6 +136,31 @@ static void exit_player(void) {
     settings_save();   /* volume */
     mc_art_pause(false);
     go(SC_BROWSE);
+}
+
+/* While a video opens: its thumbnail, "Starting" or "Resuming at 12:34", the title and a
+ * spinner, centred on black (the EmuStation loading card, in 16:9). Stands in for the picture,
+ * so the previous video's last frame never shows. */
+static void loading_card(void) {
+    char key[MC_PATH + 4];
+    thumb_key(key, sizeof key, 't', P.path);
+    AsArt a = { 0 };
+    a.image = mc_art_get(key);
+    a.title = P.title;
+    a.mark = as_icon_film;
+    a.quiet = true;
+    float cx = AS_SCREEN_W * 0.5f, aw = AS_U(32), ah = AS_U(18);
+    float block = ah + AS_U(4) + as_txt_h(AS_T_META) + AS_U(1) + as_txt_h(AS_T_TITLE) + AS_U(3) + AS_U(4);
+    float y = roundf((AS_SCREEN_H - block) * 0.5f);
+    AsRect ar = as_rect(cx - aw * 0.5f, y, aw, ah);
+    as_elevation(ar, AS_R_LG, AS_ELEV_3);
+    as_art(ar, AS_R_LG, &a);
+    y = as_bottom(ar) + AS_U(4);
+    as_txt(AS_T_META, P.status, cx, y, TH->text3, AS_AL_CENTER);
+    y += as_txt_h(AS_T_META) + AS_U(1);
+    as_txt_fit(AS_T_TITLE, P.title, cx, y, AS_SCREEN_W - AS_U(20), TH->text, AS_AL_CENTER);
+    y += as_txt_h(AS_T_TITLE) + AS_U(3);
+    as_spinner(cx, y + AS_U(2), AS_U(4), TH->text2);
 }
 
 static void skip(int delta_ms) {
@@ -479,17 +508,14 @@ void player_frame(void) {
     as_fill(as_screen(), 0, as_hex(0x000000));
     int vw, vh;
     SDL_Texture *tex = vid_texture(&vw, &vh);
-    if (tex && vw > 0 && vh > 0) {
+    if (tex && vw > 0 && vh > 0 && vid_has_frame()) {   /* never the last video's frame */
         AsRect d = video_rect(vw, vh);
         as_gfx_flush();
         SDL_Rect src = { 0, 0, vw, vh };
         SDL_FRect dst = { d.x, d.y, d.w, d.h };
         SDL_RenderCopyF(as_gfx_renderer(), tex, &src, &dst);
     }
-    if (!vid_has_frame() && st == VID_LOADING) {
-        as_spinner(AS_SCREEN_W * 0.5f, AS_SCREEN_H * 0.5f - AS_U(2), AS_U(4), TH->text2);
-        as_txt(AS_T_CALLOUT, "Loading\xE2\x80\xA6", AS_SCREEN_W * 0.5f, AS_SCREEN_H * 0.5f + AS_U(2), TH->text2, AS_AL_CENTER);
-    }
+    if (!vid_has_frame() && st == VID_LOADING) loading_card();
     if (P.dim > 0.01f) as_fill(as_screen(), 0, as_hexa(0x000000, P.dim));
 
     /* every touch on the bare picture: registered first, so the chrome's controls win */

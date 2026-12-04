@@ -2,7 +2,7 @@
 
 Cutscene is a video player for the PS Vita. Copy MP4 videos to the memory card and play them, with thumbnails, resume and Up next. Decoding runs on the Vita's hardware decoder.
 
-> **Public beta (0.9.0).** Tested on one PS Vita 2000 (PCH-2000) on firmware 3.65 with HENkaku Ensō, where 960×544 and 720p videos play at 30 fps. It hasn't been tried yet on the original Vita (PCH-1000), on PS TV or on other firmware. If you try it there, please report back, even if everything works.
+> **Public beta (0.9.1).** Tested on one PS Vita 2000 (PCH-2000) on firmware 3.65 with HENkaku Ensō, where 960×544 and 720p videos play at 30 fps. It hasn't been tried yet on the original Vita (PCH-1000), on PS TV or on other firmware. If you try it there, please report back, even if everything works.
 
 ## Install
 

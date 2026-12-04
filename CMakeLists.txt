@@ -24,8 +24,8 @@ set(CMAKE_C_FLAGS_RELEASE "-O2")
 set(VITA_APP_NAME "Cutscene")
 set(VITA_TITLEID  "REEL00001")
 # One version for the whole app: the About screen, the log and the Vita's param.sfo (##.##).
-set(APP_VERSION 0.9.0)
-set(VITA_VERSION  "00.90")
+set(APP_VERSION 0.9.1)
+set(VITA_VERSION  "00.91")
 add_compile_definitions(CUTSCENE_VERSION="${APP_VERSION}")
 
 # ---- Astro + the shared media code

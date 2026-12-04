@@ -49,6 +49,7 @@ static int clamp_seek(int ms) {
 }
 
 #ifdef __vita__
+static bool g_resuming;   /* hold the loading card until frames from the resume point arrive */
 /* ------------------------------------------------------------------ Vita */
 #include "vav.h"
 #include <psp2/audioout.h>
@@ -121,6 +122,7 @@ bool vid_open(const char *path, int start_ms, int dur_hint_ms) {
     g_pos = 0;
     g_seek_to = start_ms;
     g_seek_hold = start_ms > 0 ? -1 : 0;   /* -1: jump once the player is active */
+    g_resuming = start_ms > 0;
     g_seen_active = g_inactive = g_waiting = g_no_picture = 0;
     g_audio_paused = 0;
     g_audio_run = 1;
@@ -223,7 +225,11 @@ void vid_update(void) {
                                (unsigned)vf.details.video.width, (unsigned)vf.details.video.height, (unsigned)pitch,
                                (unsigned)plane_h, (unsigned long long)vf.timeStamp, g_tex ? "ok" : SDL_GetError());
         g_frames++;
-        if (g_tex && SDL_UpdateNVTexture(g_tex, NULL, y, (int)pitch, y + (size_t)pitch * plane_h, (int)pitch) == 0) {
+        /* resuming: the first frames come from the start, before the jump lands; showing them
+         * flashes the opening shot, so keep the loading card up until the picture is near the
+         * resume point (or the jump has settled, whatever it reached) */
+        if (g_resuming && (vf.timeStamp + 5000 >= (uint64_t)g_seek_to || g_seek_hold == 0)) g_resuming = false;
+        if (g_tex && SDL_UpdateNVTexture(g_tex, NULL, y, (int)pitch, y + (size_t)pitch * plane_h, (int)pitch) == 0 && !g_resuming) {
             g_has_frame = true;
             g_state = VID_PLAYING;
         }
@@ -271,6 +277,7 @@ bool vid_open(const char *path, int start_ms, int dur_hint_ms) {
         if (g_tex) SDL_SetTextureScaleMode(g_tex, SDL_ScaleModeLinear);
     }
     g_has_frame = false;
+    if (getenv("CUTSCENE_HOLD_LOADING")) g_state = VID_LOADING;   /* screenshots of the loading card */
     return true;
 }
 
@@ -311,6 +318,7 @@ void vid_update(void) {
     g_pos = (int)g_clock;
     /* redraw a few times a second: enough to look alive, cheap to run */
     static int n;
+    if (g_state == VID_LOADING) return;
     if (!g_has_frame || (!g_paused && ++n % 4 == 0)) { draw_pattern(); g_has_frame = true; }
 }
 
