@@ -139,6 +139,9 @@ static uint8_t *nv12_to_rgba(const uint8_t *src, int sw, int sh, uint32_t pitch,
     if (!copy || !out) { free(copy); free(out); return NULL; }
     memcpy(copy, src, ysz + ysz / 2);   /* one sequential read out of uncached memory */
     const uint8_t *Y = copy, *UV = copy + ysz;
+    /* HD is BT.709, SD BT.601 (the same choice the player makes) */
+    bool hd = sh > 576;
+    int rv = hd ? 459 : 409, gu = hd ? 55 : 100, gv = hd ? 136 : 208, bu = hd ? 541 : 516;
     float ta = (float)GRAB_W / GRAB_H, cx = 0, cy = 0, cw = (float)sw, ch = (float)sh;
     if (sw / (float)sh > ta) { cw = sh * ta; cx = (sw - cw) / 2; } else { ch = sw / ta; cy = (sh - ch) / 2; }
     for (int y = 0; y < GRAB_H; y++) {
@@ -149,9 +152,9 @@ static uint8_t *nv12_to_rgba(const uint8_t *src, int sw, int sh, uint32_t pitch,
             const uint8_t *c = UV + (iy >> 1) * pitch + (ix & ~1);
             int u = c[0] - 128, v = c[1] - 128;
             uint8_t *o = out + (y * GRAB_W + x) * 4;
-            o[0] = clamp8((yy + 409 * v + 128) >> 8);
-            o[1] = clamp8((yy - 100 * u - 208 * v + 128) >> 8);
-            o[2] = clamp8((yy + 516 * u + 128) >> 8);
+            o[0] = clamp8((yy + rv * v + 128) >> 8);
+            o[1] = clamp8((yy - gu * u - gv * v + 128) >> 8);
+            o[2] = clamp8((yy + bu * u + 128) >> 8);
             o[3] = 255;
         }
     }
@@ -317,7 +320,9 @@ static uint8_t *frame_thumb(const char *path, int *w, int *h, bool *defer) {
         bool found = pr == 1 || (pr == 0 && fg_locate(path, &k, why, sizeof why));
         char nx[MC_PATH];
         if (next_grab(nx, sizeof nx) && strcmp(nx, path)) pf_ask(nx);   /* while this one decodes */
-        if (found && (k.w > 1280 || k.h > 720)) {
+        if (!found && !strcmp(why, FG_HEVC)) {
+            too_big = true;   /* the player can't decode it either: don't spend seconds trying */
+        } else if (found && (k.w > 1280 || k.h > 720)) {
             /* past what the decoder takes while the interface runs: the player can't either */
             snprintf(why, sizeof why, "%dx%d is over 720p", k.w, k.h);
             fg_free(&k);

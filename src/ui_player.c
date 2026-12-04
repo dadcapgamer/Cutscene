@@ -8,6 +8,7 @@
  * buttons  ✕ play / pause · ← → / L R skip · ↑ ↓ volume · □ next video · △ options · ○ back */
 #include "cutscene.h"
 #include "video.h"
+#include "framegrab.h"
 #include <SDL.h>
 #include <math.h>
 #include <stdio.h>
@@ -83,6 +84,28 @@ static void open_video(const char *path, bool from_start) {
     P.skip_t = P.hud_t = 0;
     P.scrubbing = false;
     P.hist_t = 0;
+    {   /* past 720p the decoder can't get the memory while the interface runs: it would sit on
+         * "Loading" with nothing to show, so say why instead */
+        FgKey k;
+        char why[64] = "";
+        if (!fg_locate(path, &k, why, sizeof why) && !strcmp(why, FG_HEVC)) {
+            vid_log("refused %s: HEVC", path);
+            as_toast_show(AS_TOAST_ERROR, "This video is H.265 (HEVC), which the Vita can't decode: convert it to H.264");
+            exit_player();
+            return;
+        } else if (why[0] == 0) {
+            int w = k.w, hh = k.h;
+            fg_free(&k);
+            if (w > 1280 || hh > 720) {
+                char msg[128];
+                snprintf(msg, sizeof msg, "This video is %d\xC3\x97%d. Cutscene plays up to 1280\xC3\x97" "720: convert it first", w, hh);
+                vid_log("refused %s: %dx%d is over 720p", path, w, hh);
+                as_toast_show(AS_TOAST_ERROR, msg);
+                exit_player();
+                return;
+            }
+        }
+    }
     if (!vid_open(path, start, P.dur_hint)) {
         as_toast_show(AS_TOAST_ERROR, "This video can't be played");
         exit_player();

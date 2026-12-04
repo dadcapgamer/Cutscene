@@ -58,12 +58,14 @@ static int clamp_seek(int ms) {
 static SceAvPlayerHandle g_av;
 static volatile int g_audio_run, g_audio_paused;
 static SceUID g_audio_th = -1;
-static int g_seen_active, g_inactive, g_waiting, g_seek_retry;
+static int g_seen_active, g_inactive, g_waiting, g_seek_retry, g_no_picture;
 static volatile int g_audio_frames, g_audio_port_rc = 1;
 static uint64_t g_t0;
 #define MS_SINCE_OPEN ((int)((sceKernelGetProcessTimeWide() - g_t0) / 1000))
 
-void vid_global_init(void) { vav_global_init(); }
+/* HD video is BT.709 and SD is BT.601: SDL's default converts everything as SD, which turns HD
+ * skin tones orange-green. Automatic picks by height (over 576 lines is HD), as players do. */
+void vid_global_init(void) { vav_global_init(); SDL_SetYUVConversionMode(SDL_YUV_CONVERSION_AUTOMATIC); }
 
 static int audio_thread(SceSize args, void *argp) {
     (void)args; (void)argp;
@@ -119,7 +121,7 @@ bool vid_open(const char *path, int start_ms, int dur_hint_ms) {
     g_pos = 0;
     g_seek_to = start_ms;
     g_seek_hold = start_ms > 0 ? -1 : 0;   /* -1: jump once the player is active */
-    g_seen_active = g_inactive = g_waiting = 0;
+    g_seen_active = g_inactive = g_waiting = g_no_picture = 0;
     g_audio_paused = 0;
     g_audio_run = 1;
     g_audio_th = -1;
@@ -170,6 +172,12 @@ void vid_update(void) {
         }
     } else if (++g_waiting > 60 * 8) { vid_log("  never became active -> FAILED"); g_state = VID_FAILED; vid_close(); return; }
     if (!active) return;
+    /* running but never a picture (the decoder couldn't get its memory, say): give up rather
+     * than show "Loading" forever */
+    if (!g_frames && ++g_no_picture > 60 * 15) {
+        vid_log("  active 15 s with no picture (audio=%d) -> FAILED", g_audio_frames);
+        g_state = VID_FAILED; vid_close(); return;
+    }
     if (!vid_knobs.audio_thread) {   /* drain audio here, as the thumbnail grabber does */
         for (int i = 0; i < 8; i++) {
             SceAvPlayerFrameInfo a;
@@ -204,7 +212,8 @@ void vid_update(void) {
         vav_frame_layout(vf.pData, vf.details.video.width, vf.details.video.height, &pitch, &plane_h);
         if (!g_tex || g_tw != w || g_th != h) {
             if (g_tex) SDL_DestroyTexture(g_tex);
-            g_tex = SDL_CreateTexture(as_gfx_renderer(), SDL_PIXELFORMAT_NV21, SDL_TEXTUREACCESS_STREAMING, w, h);
+            /* SceAvPlayer gives NV12 (U before V); NV21 swapped the colours (blue trains came out orange) */
+            g_tex = SDL_CreateTexture(as_gfx_renderer(), SDL_PIXELFORMAT_NV12, SDL_TEXTUREACCESS_STREAMING, w, h);
             g_tw = g_tex ? w : 0; g_th = g_tex ? h : 0;
             if (g_tex) { SDL_SetTextureBlendMode(g_tex, SDL_BLENDMODE_NONE); SDL_SetTextureScaleMode(g_tex, SDL_ScaleModeLinear); }
         }

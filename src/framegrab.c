@@ -143,6 +143,7 @@ typedef struct {
     uint32_t sz_base, sz_n, *sz;                 /* the sizes read: samples [sz_base, sz_base + sz_n) */
     const uint8_t *avcc; uint64_t avcc_len;
     int w, h;
+    bool hevc;               /* an H.265 track: nothing on the Vita decodes it */
 } Track;
 
 static void track_free(Track *t) { free(t->stsd); free(t->stts.buf); free(t->stss.buf); free(t->stsc.buf); free(t->stco.buf); free(t->sz); memset(t, 0, sizeof *t); }
@@ -201,6 +202,7 @@ static bool video_track(int fd, uint64_t *index_bytes, Track *t) {
         if (!t->fixed_size && 12 + (uint64_t)t->n_samples * 4 > xl) return false;
         const uint8_t *e = t->stsd + 8;   /* first sample entry */
         uint32_t esz = be32(e);
+        if (!memcmp(e + 4, "hvc1", 4) || !memcmp(e + 4, "hev1", 4)) { t->hevc = true; return false; }
         if ((memcmp(e + 4, "avc1", 4) && memcmp(e + 4, "avc3", 4)) || esz > t->stsd_len - 8 || esz < 86) return false;
         t->w = be16(e + 32); t->h = be16(e + 34);
         Box avcc;
@@ -274,7 +276,7 @@ bool fg_locate(const char *path, FgKey *out, char *why, size_t wn) {
     uint64_t ilen = 0;
     Track t;
     bool ok = false;
-    if (!video_track(f, &ilen, &t)) { snprintf(why, wn, "no avc track"); goto done; }
+    if (!video_track(f, &ilen, &t)) { snprintf(why, wn, "%s", t.hevc ? FG_HEVC : "no avc track"); goto done; }
     /* parameter sets */
     const uint8_t *a = t.avcc;
     const uint8_t *aend = a + t.avcc_len;

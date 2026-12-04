@@ -1,5 +1,5 @@
 /* Video playback engine. On the Vita: SceAvPlayer (hardware H.264 / AAC), frames uploaded to an
- * SDL NV21 streaming texture, audio pushed to SceAudioOut from its own thread. On desktop: a
+ * SDL NV12 streaming texture, audio pushed to SceAudioOut from its own thread. On desktop: a
  * moving test pattern on a fake clock, so the player's interface can be built and screenshot. */
 #pragma once
 #include <stdbool.h>

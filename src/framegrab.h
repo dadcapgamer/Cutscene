@@ -7,6 +7,8 @@
 #define FG_AUS 1                         /* only the keyframe is fed (see feed() in framegrab.c) */
 #define FG_MAX_ES (2u * 1024 * 1024)   /* stream buffer: a keyframe can use half of it */
 
+#define FG_HEVC "HEVC"   /* fg_locate's reason for an H.265 video, which nothing here can decode */
+
 typedef struct {
     int fd;                              /* open until fg_free (0 = none) */
     uint8_t ps[1024];                    /* SPS/PPS with start codes */
