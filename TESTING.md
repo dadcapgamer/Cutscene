@@ -3,7 +3,7 @@
 Run through this on a real console before each release and note the model and firmware. Testers:
 anything you can tick off, or anything that fails, is a useful report.
 
-Console: ______ (PCH-1000 / PCH-2000 / PS TV)   Firmware: ______   Build: 0.9.0
+Console: ______ (PCH-1000 / PCH-2000 / PS TV)   Firmware: ______   Build: 0.9.2
 
 The generated test set (`tools/make_test_videos.sh`, copied to `ux0:data/video/`) covers most of this.
 
