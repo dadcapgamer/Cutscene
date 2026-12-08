@@ -59,6 +59,7 @@ set(VPK_FILES
   ${CMAKE_SOURCE_DIR}/sce_sys/livearea/contents/startup.png sce_sys/livearea/contents/startup.png
   ${CMAKE_SOURCE_DIR}/sce_sys/livearea/contents/template.xml sce_sys/livearea/contents/template.xml)
 astro_add_assets(VPK_FILES)
+astro_add_cjk_fonts(VPK_FILES)   # titles, artists and file names in any language
 list(APPEND VPK_FILES ${CMAKE_SOURCE_DIR}/LICENSE LICENSE.txt
   ${CMAKE_SOURCE_DIR}/THIRD_PARTY_NOTICES.md THIRD_PARTY_NOTICES.md)
 astro_create_vpk(Cutscene.vpk ${VITA_TITLEID} "${VITA_APP_NAME}" ${VITA_VERSION} eboot.bin ${VPK_FILES})
