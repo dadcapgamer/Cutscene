@@ -23,6 +23,15 @@ static Screen g_screen = SC_BROWSE;
 static void selftest_screen(const char *line1, const char *line2) {
     if (!as_frame_begin()) return;
     as_backdrop();
+    /* the picture, full screen as the player draws it, so the test costs what playback does */
+    int vw, vh;
+    SDL_Texture *tex = vid_texture(&vw, &vh);
+    if (tex && vw > 0 && vh > 0 && vid_has_frame()) {
+        as_gfx_flush();
+        float sc = SDL_min(960.0f / vw, 544.0f / vh);
+        SDL_FRect dst = { (960 - vw * sc) / 2, (544 - vh * sc) / 2, vw * sc, vh * sc };
+        SDL_RenderCopyF(as_gfx_renderer(), tex, NULL, &dst);
+    }
     const AsTheme *t = as_theme();
     as_text("Playback self-test", 480, 200, 28, AS_W_SEMIBOLD, t->text, AS_AL_CENTER);
     as_text(line1, 480, 252, 20, AS_W_REGULAR, t->text2, AS_AL_CENTER);
@@ -36,12 +45,13 @@ static void selftest(void) {
     char *b = mc_read_file(p, NULL, 64 * 1024);
     if (!b) return;
     static const struct { const char *name; VidKnobs k; } V[] = {
-        { "default (2 buffers)",           { 2, true, false, VAV_MEM_AUTO } },
-        { "3 buffers",                     { 3, true, false, VAV_MEM_AUTO } },
+        { "default (DMA upload)",          { 2, true, false, VAV_MEM_AUTO, false } },
+        { "SDL copy (old)",              { 2, true, false, VAV_MEM_AUTO, true } },
     };
     const int NV = (int)(sizeof V / sizeof V[0]);
     VidKnobs saved = vid_knobs;
     vid_log("==== self-test");
+    vid_stats_all = true;
     int npath = 0;
     for (char *line = strtok(b, "\r\n"); line; line = strtok(NULL, "\r\n")) {
         if (!*line || *line == '#') continue;
@@ -55,7 +65,7 @@ static void selftest(void) {
             bool ok = vid_open(line, 0, 0);
             uint32_t t0 = SDL_GetTicks();
             int maxpos = 0;
-            while (ok && SDL_GetTicks() - t0 < 6000) {
+            while (ok && SDL_GetTicks() - t0 < 15000) {   /* long enough to see playback after the first seconds */
                 vid_update();
                 if (vid_pos_ms() > maxpos) maxpos = vid_pos_ms();
                 int st = vid_state();
@@ -92,6 +102,7 @@ static void selftest(void) {
     }
     free(b);
     vid_knobs = saved;
+    vid_stats_all = false;
     vav_mem_mode(VAV_MEM_AUTO);
     vid_log("==== self-test done (%d files)", npath);
     mc_data_path(done, sizeof done, "selftest.done");

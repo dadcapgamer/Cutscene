@@ -24,8 +24,8 @@ set(CMAKE_C_FLAGS_RELEASE "-O2")
 set(VITA_APP_NAME "Cutscene")
 set(VITA_TITLEID  "REEL00001")
 # One version for the whole app: the About screen, the log and the Vita's param.sfo (##.##).
-set(APP_VERSION 0.9.2)
-set(VITA_VERSION  "00.92")
+set(APP_VERSION 0.9.3)
+set(VITA_VERSION  "00.93")
 add_compile_definitions(CUTSCENE_VERSION="${APP_VERSION}")
 
 # ---- Astro + the shared media code
@@ -49,7 +49,7 @@ endif()
 include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -ffunction-sections -fdata-sections")
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--defsym,__sce_headroom=0x2000 -Wl,--gc-sections -Wl,--undefined=sceLibcHeapSize")
-target_link_libraries(cutscene SceAvPlayer_stub SceVideodec_stub SceAudio_stub SceGxm_stub ${ASTRO_VITA_LIBS})
+target_link_libraries(cutscene SceAvPlayer_stub SceKernelDmacMgr_stub SceVideodec_stub SceAudio_stub SceGxm_stub ${ASTRO_VITA_LIBS})
 # UNSAFE: full access to the memory card. A "safe" homebrew is walled off from ux0:music and
 # ux0:video, and on some boots the Vita enforces that (the songs fail with errno 1, EPERM).
 vita_create_self(eboot.bin cutscene UNSAFE)

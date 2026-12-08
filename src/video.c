@@ -15,7 +15,8 @@ static int g_dur, g_pos, g_seek_to, g_seek_hold;
 static SDL_Texture *g_tex;
 static int g_tw, g_th;
 static volatile int g_volume = 80;
-VidKnobs vid_knobs = { 2, true, false, VAV_MEM_AUTO };   /* 2 frames: 720p fits the phycont pool with ~3 MB spare */
+bool vid_stats_all;
+VidKnobs vid_knobs = { 2, true, false, VAV_MEM_AUTO, false };   /* 2 frames: 720p fits the phycont pool with ~3 MB spare */
 static int g_frames;          /* video frames uploaded since vid_open */
 
 void vid_log(const char *fmt, ...) {
@@ -55,6 +56,7 @@ static bool g_resuming;   /* hold the loading card until frames from the resume 
 #include <psp2/audioout.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/kernel/dmac.h>
 
 static SceAvPlayerHandle g_av;
 static volatile int g_audio_run, g_audio_paused;
@@ -63,6 +65,79 @@ static int g_seen_active, g_inactive, g_waiting, g_seek_retry, g_no_picture;
 static volatile int g_audio_frames, g_audio_port_rc = 1;
 static uint64_t g_t0;
 #define MS_SINCE_OPEN ((int)((sceKernelGetProcessTimeWide() - g_t0) / 1000))
+
+/* Playback stats, logged every 2.5 s while playing: frames from the decoder and gaps in their
+ * timestamps (frames it dropped), how often and how evenly we're called (the UI frame), what a
+ * texture upload costs, audio packets, and how fast the player's clock runs against the wall. */
+static struct {
+    uint64_t t0, last_call, last_ts;
+    int pos0, calls, vframes, dropped, audio0;
+    uint32_t call_max_us, gap_max_ms, frame_ms;   /* frame_ms: smallest timestamp step seen */
+    uint64_t up_us, up_max_us;
+} ST;
+
+static void stats_reset(uint64_t now) {
+    uint32_t fm = ST.frame_ms;
+    uint64_t lts = ST.last_ts;
+    memset(&ST, 0, sizeof ST);
+    ST.t0 = ST.last_call = now; ST.pos0 = g_pos; ST.audio0 = g_audio_frames; ST.frame_ms = fm; ST.last_ts = lts;
+}
+
+static void stats_tick(uint64_t now) {
+    if (ST.last_call) { uint32_t d = (uint32_t)(now - ST.last_call); if (d > ST.call_max_us) ST.call_max_us = d; }
+    ST.last_call = now;
+    ST.calls++;
+    uint64_t span = now - ST.t0;
+    if (span < 2500000) return;
+    /* every window in the self-test; in normal playback only one where the decoder dropped frames,
+     * so a two-hour film doesn't write a log line every 2.5 s */
+    if (!g_paused && g_frames > 0 && (vid_stats_all || ST.dropped > 0)) {
+        double sec = span / 1e6;
+        vid_log("  stats %5.1fs: video %3d (%4.1f/s) dropped %d gap %u ms step %u ms | ui %3d frames (%4.1f/s) slowest %u ms | upload avg %.1f max %.1f ms | audio %.1f/s | clock %.2fx | pos %d",
+                MS_SINCE_OPEN / 1000.0, ST.vframes, ST.vframes / sec, ST.dropped, (unsigned)ST.gap_max_ms, (unsigned)ST.frame_ms,
+                ST.calls, ST.calls / sec, (unsigned)(ST.call_max_us / 1000), ST.vframes ? ST.up_us / 1000.0 / ST.vframes : 0.0,
+                ST.up_max_us / 1000.0, (g_audio_frames - ST.audio0) / sec, (g_pos - ST.pos0) / (span / 1000.0), g_pos);
+    }
+    stats_reset(now);
+}
+
+static void stats_frame(uint64_t ts, uint64_t up_us) {
+    ST.vframes++;
+    ST.up_us += up_us;
+    if (up_us > ST.up_max_us) ST.up_max_us = up_us;
+    if (ST.last_ts && ts > ST.last_ts) {
+        uint32_t d = (uint32_t)(ts - ST.last_ts);
+        if (d < 1000 && (!ST.frame_ms || d < ST.frame_ms)) ST.frame_ms = d;
+        if (d > ST.gap_max_ms) ST.gap_max_ms = d;
+        if (ST.frame_ms && d > ST.frame_ms * 3 / 2 && d < 1000) ST.dropped += (int)((d + ST.frame_ms / 2) / ST.frame_ms) - 1;
+    }
+    ST.last_ts = ts;
+}
+
+/* The decoder's frames sit in uncached memory, where the CPU reads about 86 MB/s: SDL's copy of
+ * a 720p frame took 16 ms, nearly a whole 60 Hz frame, every video frame. The DMA engine copies
+ * it straight into the texture (SDL's lock hands back the texture's own memory, uncached CDRAM).
+ * The first frame of a texture goes through SDL, which also picks the BT.601/709 profile; if the
+ * texture's layout isn't the frame's, or the DMA call fails, SDL's copy stays in use. */
+static bool g_dma_ok = true, g_tex_primed;
+static bool upload_nv12(const uint8_t *y, uint32_t pitch, uint32_t plane_h, int w, int h) {
+    const uint8_t *uv = y + (size_t)pitch * plane_h;
+    if (g_dma_ok && !vid_knobs.sdl_copy && g_tex_primed && pitch == (uint32_t)w) {
+        void *dst; int dpitch;
+        if (SDL_LockTexture(g_tex, NULL, &dst, &dpitch) == 0) {
+            int ok = dpitch == w ? sceDmacMemcpy(dst, y, (SceSize)w * h) : -1;
+            /* SDL keeps the colour plane right after the luma plane, at the texture's pitch */
+            if (ok >= 0) ok = sceDmacMemcpy((uint8_t *)dst + (size_t)dpitch * h, uv, (SceSize)w * (h / 2));
+            SDL_UnlockTexture(g_tex);
+            if (ok >= 0) return true;
+            vid_log("  DMA upload failed (%08x, pitch %d/%d): using SDL's copy", (unsigned)ok, dpitch, w);
+            g_dma_ok = false;
+        }
+    }
+    bool r = SDL_UpdateNVTexture(g_tex, NULL, y, (int)pitch, uv, (int)pitch) == 0;
+    g_tex_primed = r;
+    return r;
+}
 
 /* HD video is BT.709 and SD is BT.601: SDL's default converts everything as SD, which turns HD
  * skin tones orange-green. Automatic picks by height (over 576 lines is HD), as players do. */
@@ -114,6 +189,7 @@ bool vid_open(const char *path, int start_ms, int dur_hint_ms) {
     if (rc < 0) { vid_log("  AddSource failed %08x", (unsigned)rc); sceAvPlayerClose(g_av); g_av = 0; g_state = VID_FAILED; return false; }
     g_t0 = sceKernelGetProcessTimeWide();
     g_frames = g_audio_frames = 0;
+    memset(&ST, 0, sizeof ST);
     sceAvPlayerSetLooping(g_av, SCE_FALSE);
     g_state = VID_LOADING;
     g_paused = false;
@@ -174,6 +250,9 @@ void vid_update(void) {
         }
     } else if (++g_waiting > 60 * 8) { vid_log("  never became active -> FAILED"); g_state = VID_FAILED; vid_close(); return; }
     if (!active) return;
+    uint64_t now = sceKernelGetProcessTimeWide();
+    if (!ST.t0) stats_reset(now);
+    stats_tick(now);
     /* running but never a picture (the decoder couldn't get its memory, say): give up rather
      * than show "Loading" forever */
     if (!g_frames && ++g_no_picture > 60 * 15) {
@@ -214,6 +293,7 @@ void vid_update(void) {
         vav_frame_layout(vf.pData, vf.details.video.width, vf.details.video.height, &pitch, &plane_h);
         if (!g_tex || g_tw != w || g_th != h) {
             if (g_tex) SDL_DestroyTexture(g_tex);
+            g_tex_primed = false;
             /* SceAvPlayer gives NV12 (U before V); NV21 swapped the colours (blue trains came out orange) */
             g_tex = SDL_CreateTexture(as_gfx_renderer(), SDL_PIXELFORMAT_NV12, SDL_TEXTUREACCESS_STREAMING, w, h);
             g_tw = g_tex ? w : 0; g_th = g_tex ? h : 0;
@@ -229,7 +309,10 @@ void vid_update(void) {
          * flashes the opening shot, so keep the loading card up until the picture is near the
          * resume point (or the jump has settled, whatever it reached) */
         if (g_resuming && (vf.timeStamp + 5000 >= (uint64_t)g_seek_to || g_seek_hold == 0)) g_resuming = false;
-        if (g_tex && SDL_UpdateNVTexture(g_tex, NULL, y, (int)pitch, y + (size_t)pitch * plane_h, (int)pitch) == 0 && !g_resuming) {
+        uint64_t u0 = sceKernelGetProcessTimeWide();
+        bool up = g_tex && upload_nv12(y, pitch, plane_h, w, h);
+        stats_frame(vf.timeStamp, sceKernelGetProcessTimeWide() - u0);
+        if (up && !g_resuming) {
             g_has_frame = true;
             g_state = VID_PLAYING;
         }
@@ -240,6 +323,7 @@ void vid_pause(bool p) {
     if (!g_av || p == g_paused) return;
     if (p) sceAvPlayerPause(g_av); else sceAvPlayerResume(g_av);
     g_paused = p;
+    ST.last_ts = 0; stats_reset(sceKernelGetProcessTimeWide());
     g_audio_paused = p;
 }
 
@@ -249,6 +333,7 @@ void vid_seek(int ms) {
     if (g_seek_hold == -1) return;   /* not active yet: the pending jump takes the new target */
     vid_log("  seek %d -> %d", g_pos, g_seek_to);
     sceAvPlayerJumpToTime(g_av, (uint64_t)g_seek_to);
+    ST.last_ts = 0; stats_reset(sceKernelGetProcessTimeWide());
     g_seek_hold = 45;
     g_seek_retry = 2;
 }

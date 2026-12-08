@@ -2,7 +2,7 @@
 
 Cutscene is a video player for the PS Vita. Copy MP4 videos to the memory card and play them, with thumbnails, resume and Up next. Decoding runs on the Vita's hardware decoder.
 
-> **Public beta (0.9.2).** Tested on one PS Vita 2000 (PCH-2000) on firmware 3.65 with HENkaku Ensō, where 960×544 and 720p videos play at 30 fps. It hasn't been tried yet on the original Vita (PCH-1000), on PS TV or on other firmware. If you try it there, please report back, even if everything works.
+> **Public beta (0.9.3).** Tested on one PS Vita 2000 (PCH-2000) on firmware 3.65 with HENkaku Ensō, where 960×544 and 720p videos play at 30 fps. It hasn't been tried yet on the original Vita (PCH-1000), on PS TV or on other firmware. If you try it there, please report back, even if everything works.
 
 ## Screenshots
 
@@ -76,7 +76,7 @@ Open an issue with:
 - what you did and what happened, and for playback problems the video's resolution and codec (MediaInfo shows these);
 - the log, `ux0:data/Cutscene/cutscene.log` (VitaShell's FTP server is the quickest way to copy it).
 
-If a video won't play, Cutscene can test it in several decoder setups. Put the video's full path (for example `ux0:data/video/clip.mp4`) on a line in `ux0:data/Cutscene/selftest.txt` and launch Cutscene. It plays each listed video for 6 seconds, writes the results to the log and renames the file `selftest.done`. Include that log.
+If a video won't play, Cutscene can test it in several decoder setups. Put the video's full path (for example `ux0:data/video/clip.mp4`) on a line in `ux0:data/Cutscene/selftest.txt` and launch Cutscene. It plays each listed video for 15 seconds, writes the results to the log and renames the file `selftest.done`. Include that log.
 
 **Not yet confirmed on hardware, so reports are especially welcome:** frame-grab thumbnails on large libraries; the touch gestures and double-tap timing; very long files.
 

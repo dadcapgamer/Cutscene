@@ -27,8 +27,10 @@ typedef struct {
     bool audio_thread;     /* audio on its own thread to SceAudioOut; false = drained (silent) in vid_update */
     bool kick_jump;        /* JumpToTime(0) once the player turns active, as the grabber does */
     int  mem;              /* VAV_MEM_*: where the decoder's buffers go */
+    bool sdl_copy;         /* upload frames with SDL's CPU copy instead of the DMA engine */
 } VidKnobs;
 extern VidKnobs vid_knobs;
+extern bool vid_stats_all;   /* log playback stats every 2.5 s (the self-test); otherwise only when frames drop */
 void vid_log(const char *fmt, ...);
 int  vid_frames(void);
 enum { VAV_MEM_AUTO, VAV_MEM_CDRAM, VAV_MEM_PHYCONT, VAV_MEM_UNCACHED, VAV_MEM_PLAIN };
