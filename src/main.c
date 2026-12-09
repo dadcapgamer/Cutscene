@@ -188,11 +188,14 @@ void go(Screen s) {
 }
 Screen current_screen(void) { return g_screen; }
 
+static void astro_log(const char *line) { vid_log("%s", line); }
+
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     mc_set_data_dir("Cutscene");
     settings_load();
     AsAppConfig cfg = { .title = "Cutscene", .mode = (AsMode)S.mode, .accent = S.accent };
+    as_set_log(astro_log);   /* Astro's font loads and failures, in our log */
     if (!as_app_init(&cfg)) return 1;
     mc_shot_init();
     /* screenshots start from a known state: CUTSCENE_SCREEN=first|browse|settings|folders */
